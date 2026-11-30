@@ -1,4 +1,4 @@
-# [geo-enricher](https://github.com/oss-slu/geo-enricher.git) | [Open Source with SLU](https://oss-slu.github.io)
+# [GeoEnricher](https://github.com/oss-slu/geo-enricher.git) | [Open Source with SLU](https://oss-slu.github.io)
 **Web tool for enriching datasets with geographic/demographic data provided by the US Census bureau**
 
 ## How it works
