@@ -14,7 +14,7 @@ const acsKey = (s: SelectedAcsColumn) =>
 function formatColumnTitle(title: string): string {
     return title
         .trim()
-        .replace(/:\s*$/u, '')
+        .replace(/\p{P}/gu, '')
         .replace(/\s+/gu, '_');
 }
 
