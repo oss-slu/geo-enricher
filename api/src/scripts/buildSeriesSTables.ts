@@ -1,5 +1,5 @@
-#!/usr/bin/env node
-const { Pool } = require('pg');
+import pg from 'pg';
+const { Pool } = pg;
 
 const CENSUS_YEAR = process.env.CENSUS_YEAR || '2024';
 const CENSUS_API_KEY = process.env.CENSUS_API_KEY;
@@ -32,36 +32,43 @@ const pool = new Pool({
     port: process.env.PGPORT ? Number(process.env.PGPORT) : 5432,
 });
 
-async function fetchJsonWithRetry(url, retries = 3) {
-    for (let attempt = 1; attempt <= retries; attempt++) {
+async function fetchJsonWithRetry<T>(url: string, retries = 3): Promise<T> {
+            for (let attempt = 1; attempt <= retries; attempt++) {
         try {
             const res = await fetch(url);
             const rawText = await res.text();
             if (!res.ok) {
                 throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 200)}`);
             }
-            return JSON.parse(rawText);
+            return JSON.parse(rawText) as T;
         } catch (err) {
             if (attempt === retries) {
-                throw new Error(`Failed after ${retries} attempts (${url}): ${err.message}`);
+                throw new Error(
+                    `Failed after ${retries} attempts (${url}): ${err instanceof Error ? err.message : String(err)}`,
+                    { cause: err }
+                );
             }
             await new Promise((r) => setTimeout(r, 1000 * attempt));
         }
     }
+    throw new Error(`Failed after ${retries} attempts (${url})`);
 }
 
-async function bulkInsertRows(client, lowerTableId, colNames, rowsMap) {
-    const entries = Array.from(rowsMap.entries());
+async function bulkInsertRows(
+    client: pg.PoolClient,
+    lowerTableId: string,
+    colNames: string[],
+    rowsMap: Map<string, Record<string, unknown>>,
+) {    const entries = Array.from(rowsMap.entries());
     if (entries.length === 0) return 0;
 
     const allCols = ['geoid', ...colNames];
     const colListSql = allCols.map((c) => `"${c}"`).join(', ');
-    // Stay safely under Postgres's 65,535 bind-parameter limit
     const maxRowsPerQuery = Math.max(1, Math.floor(50000 / allCols.length));
 
     for (let i = 0; i < entries.length; i += maxRowsPerQuery) {
         const chunk = entries.slice(i, i + maxRowsPerQuery);
-        const values = [];
+        const values: unknown[] = [];
         const placeholders = chunk.map(([geoid, rowObj], rowIdx) => {
             const offset = rowIdx * allCols.length;
             values.push(geoid);
@@ -92,7 +99,9 @@ async function run() {
     try {
         console.log(`Fetching ACS ${CENSUS_YEAR} Subject Table metadata...`);
         const metaUrl = `https://api.census.gov/data/${CENSUS_YEAR}/acs/acs5/subject/variables.json`;
-        const { variables } = await fetchJsonWithRetry(metaUrl);
+        const { variables } = await fetchJsonWithRetry<{
+            variables: Record<string, { label?: string }>;
+        }>(metaUrl);
         const keyParam = `&key=${encodeURIComponent(CENSUS_API_KEY)}`;
 
         for (const { id: upperTableId, title: tableTitle } of TABLES) {
@@ -106,7 +115,6 @@ async function run() {
             const colNames = tableVars.map(([key]) => key.toLowerCase());
             console.log(`\nProcessing ${upperTableId} (${tableVars.length} variables)...`);
 
-            // 1. Update table & column metadata (UPPERCASE table_id to match B/C tables)
             await client.query(
                 `DELETE FROM acs.census_table_metadata WHERE LOWER(table_id) = $1`,
                 [lowerTableId]
@@ -125,11 +133,9 @@ async function run() {
                 await client.query(
                     `INSERT INTO acs.census_column_metadata (table_id, column_id, column_title)
                      VALUES ($1, $2, $3)`,
-                    [upperTableId, colKey.toLowerCase(), colMeta.label || colKey]
-                );
+                    [upperTableId, colKey.toLowerCase(), (colMeta as { label?: string })?.label || colKey]                );
             }
 
-            // 2. Create/reset table
             const columnsSql = colNames.map((c) => `"${c}" TEXT`).join(',\n    ');
             await client.query(`
                 CREATE TABLE IF NOT EXISTS acs."${lowerTableId}" (
@@ -148,7 +154,7 @@ async function run() {
                     const varKeys = batch.map(([key]) => key).join(',');
                     const dataUrl = `https://api.census.gov/data/${CENSUS_YEAR}/acs/acs5/subject?get=${varKeys}&for=tract:*&in=state:${fips}${keyParam}`;
 
-                    const rows = await fetchJsonWithRetry(dataUrl);
+                    const rows = await fetchJsonWithRetry<string[][]>(dataUrl);
                     const [header, ...dataRows] = rows;
                     const stateIdx = header.indexOf('state');
                     const countyIdx = header.indexOf('county');
